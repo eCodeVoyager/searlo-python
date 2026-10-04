@@ -1,4 +1,3 @@
-import json
 import os
 from typing import Any, Dict, List, Optional
 
@@ -16,7 +15,7 @@ DEFAULT_BASE_URL = "https://api.searlo.tech/api/v1"
 
 
 class Searlo:
-    """Client for the Searlo Google SERP API.
+    """Client for the Searlo API.
 
     Example:
         >>> client = Searlo(api_key="sk_...")
@@ -280,7 +279,7 @@ class Searlo:
     def shopping(
         self, query: str, num: int = 20, gl: Optional[str] = None, hl: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Google Shopping product results."""
+        """Shopping results: product, price, merchant, rating and a link to buy."""
         return self._request(
             "GET",
             "/search/shopping",
@@ -366,37 +365,33 @@ class Searlo:
 
     # ── AI answers ────────────────────────────────────────────────
 
-    def ai(
-        self, query: str, engine: Optional[str] = None,
-        schema: Optional[Dict[str, str]] = None, **opts
-    ) -> Dict[str, Any]:
+    def ai(self, query: str, engine: Optional[str] = None, **opts) -> Dict[str, Any]:
         """Ask an AI answer engine.
 
-        Pass ``schema`` to get structured JSON alongside the prose. Structuring
-        never replaces the answer: a structuring failure returns the prose with
-        ``structuredError`` rather than nothing.
+        The answer comes back with the sources it cited (``citations``) and the
+        unique cited domains (``sources``). The price depends on the engine;
+        ``capabilities()`` lists them. Omit ``engine`` to use the API default.
         """
         params = self._clean({"q": query, "engine": engine, **opts})
-        if schema:
-            params["schema"] = json.dumps(schema)
         return self._request("GET", "/search/ai", timeout=120.0, params=params)
 
     # ── SERP and verticals ────────────────────────────────────────
 
     def serp(self, query: str, **opts) -> Dict[str, Any]:
-        """Full Google SERP: organic plus AI Overview, ads, PAA and knowledge graph."""
+        """The full results page: organic results plus the AI overview, ads,
+        related questions and knowledge panel."""
         return self._request("GET", "/search/serp", timeout=60.0, params=self._clean({"q": query, **opts}))
 
     def maps(self, query: str, **opts) -> Dict[str, Any]:
-        """Maps search."""
+        """Maps and local results: places with rating, address, phone and hours."""
         return self._request("GET", "/search/maps", timeout=60.0, params=self._clean({"q": query, **opts}))
 
     def scholar(self, query: str, **opts) -> Dict[str, Any]:
-        """Google Scholar."""
+        """Scholarly articles: authors, venue, year and citation counts."""
         return self._request("GET", "/search/scholar", timeout=60.0, params=self._clean({"q": query, **opts}))
 
     def patents(self, query: str, **opts) -> Dict[str, Any]:
-        """Google Patents."""
+        """Patent search."""
         return self._request("GET", "/search/patents", timeout=60.0, params=self._clean({"q": query, **opts}))
 
     # ── Email ─────────────────────────────────────────────────────

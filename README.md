@@ -1,25 +1,35 @@
 # searlo
 
-Official Python client for the [Searlo](https://searlo.tech) Google SERP API.
+Official Python client for the [Searlo](https://searlo.tech) API: live search
+results as clean JSON. Web, news, maps, shopping, full results pages, AI
+answers, web data and email verification, with one API key and one credit pool.
+
+## Quick start
 
 ```bash
 pip install searlo
 ```
 
-## Quickstart
-
 ```python
 from searlo import Searlo
-
-client = Searlo(api_key="sk_...")  # or set SEARLO_API_KEY env var
-
-results = client.search("best serp api")
-for item in results["organic"]:
-    print(item["title"], item["link"])
+searlo = Searlo(api_key="sk_...")  # or set SEARLO_API_KEY
+print(searlo.search("best crm for startups")["organic"])
 ```
 
 Get a free API key with 3,000 credits (no card required) at
 [dashboard.searlo.tech](https://dashboard.searlo.tech).
+
+## Working with results
+
+```python
+from searlo import Searlo
+
+searlo = Searlo()  # reads SEARLO_API_KEY
+
+results = searlo.search("best crm for startups", gl="us", num=10)
+for item in results["organic"]:
+    print(item["position"], item["title"], item["link"])
+```
 
 ## Methods
 
@@ -34,13 +44,13 @@ Get a free API key with 3,000 credits (no card required) at
 | `site_search(query, site, **opts)` | `/search/site` | `site:` operator |
 | `advanced(query, **opts)` | `/search/advanced` | File type, exact/exclude terms |
 | `suggestions(query, **opts)` | `/search/suggestions` | Autocomplete |
-| `trending(region)` | `/search/trending` | Free — no credits charged |
+| `trending(region)` | `/search/trending` | Free, no credits charged |
 | `batch(queries)` | `/search/batch` | Up to 10 queries per call |
-| `shopping(query, **opts)` | `/search/shopping` | Google Shopping results |
-| `serp(query, **opts)` | `/search/serp` | Full SERP — AI Overview, ads, PAA, knowledge graph |
+| `shopping(query, **opts)` | `/search/shopping` | Products, prices, merchants |
+| `serp(query, **opts)` | `/search/serp` | Full results page: AI overview, ads, related questions, knowledge panel |
 | `maps(query, **opts)` | `/search/maps` | Maps and local results |
-| `scholar(query, **opts)` | `/search/scholar` | Google Scholar |
-| `patents(query, **opts)` | `/search/patents` | Google Patents |
+| `scholar(query, **opts)` | `/search/scholar` | Scholarly articles and citations |
+| `patents(query, **opts)` | `/search/patents` | Patents |
 
 ### Web data
 
@@ -63,7 +73,7 @@ Get a free API key with 3,000 credits (no card required) at
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| `ai(query, engine=..., schema=...)` | `/search/ai` | Ask an answer engine; `schema` adds structured JSON |
+| `ai(query, engine=...)` | `/search/ai` | An AI answer engine's answer, with the sources it cited |
 | `verify_email(email)` | `/email-verifier/verify` | Real SMTP probe |
 
 ### Account
@@ -78,17 +88,16 @@ Keyword arguments are written in Python and converted for you:
 
 ## Freshness and cost
 
-Web-data calls take `max_age` — the oldest cached answer you will accept, in
+Web-data calls take `max_age`: the oldest cached answer you will accept, in
 seconds. `0` always fetches live.
 
 ```python
-client.scrape("https://example.com/", max_age=300)  # <= 5 minutes old
-client.scrape("https://example.com/", max_age=0)    # always live
+searlo.scrape("https://example.com/", max_age=300)  # <= 5 minutes old
+searlo.scrape("https://example.com/", max_age=0)    # always live
 ```
 
-A cache hit costs 1 credit. A fetch **your freshness request forces** costs 2,
-because it spends proxy egress and an exit identity that a cache hit does not.
-A plain cache miss — where you asked for no particular freshness — stays at 1.
+A cache hit costs 1 credit. A fetch **your freshness request forces** costs 2.
+A plain cache miss, where you asked for no particular freshness, stays at 1.
 
 ## Pages behind an interaction
 
@@ -96,7 +105,7 @@ A plain cache miss — where you asked for no particular freshness — stays at 
 best-effort and each one's outcome comes back with the content.
 
 ```python
-page = client.scrape(
+page = searlo.scrape(
     "https://example.com/search",
     actions=[
         {"type": "click", "selector": "#accept-cookies"},
@@ -108,20 +117,16 @@ page = client.scrape(
 print(page["actions"])  # [{"type": "click", "ok": True}, ...]
 ```
 
-## Structured answers
+## AI answers
 
 ```python
-answer = client.ai(
-    "what does the iPhone 17 Pro cost",
-    engine="perplexity",
-    schema={"price_usd": "number", "currency": "string"},
-)
-print(answer["answer"])      # the prose, always present
-print(answer["structured"])  # {"price_usd": 1199, ...}
+answer = searlo.ai("which crm do startups use", engine="gemini")
+print(answer["answer"])     # the answer text
+print(answer["citations"])  # each source it cited
+print(answer["sources"])    # the unique cited domains
 ```
 
-Structuring is additive: if it fails you get the prose plus
-`structuredError`, never an error instead of the answer.
+Each engine has its own price per answer; `capabilities()` lists them.
 
 ## LangChain
 
@@ -130,11 +135,18 @@ pip install "searlo[langchain]"
 ```
 
 ```python
+from langchain.agents import create_agent
 from searlo import SearloSearchTool
 
-tool = SearloSearchTool(api_key="sk_...")
-agent = initialize_agent([tool], llm, ...)
+search = SearloSearchTool(api_key="sk_...")  # or set SEARLO_API_KEY
+print(search.invoke({"query": "best crm for startups"}))
+
+agent = create_agent(model="anthropic:claude-sonnet-4-6", tools=[search])
+agent.invoke({"messages": [{"role": "user", "content": "Which CRMs do startups use?"}]})
 ```
+
+`create_agent` comes from the `langchain` package (1.0 or newer); the tool
+itself only needs `langchain-core`.
 
 ## Errors
 
@@ -143,6 +155,19 @@ All errors subclass `searlo.SearloError`. Specific subclasses:
 `SearloRateLimitError` (429), `SearloAPIError` (everything else, has
 `.status_code` / `.retryable` / `.error_code`).
 
+## Requirements
+
+Python 3.9+. The only runtime dependency is `requests`.
+
+## Links
+
+- Docs: [searlo.tech/docs](https://searlo.tech/docs)
+- MCP server for AI agents: [searlo.tech/mcp](https://searlo.tech/mcp)
+- Changelog: [CHANGELOG.md](https://github.com/eCodeVoyager/searlo-python/blob/main/CHANGELOG.md)
+
 ## License
 
 MIT
+
+Searlo is not affiliated with or endorsed by Google LLC or any other search
+engine or AI provider. All trademarks belong to their owners.
