@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -30,6 +31,7 @@ class Searlo:
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 15.0,
         session: Optional[requests.Session] = None,
+        max_retries: int = 0,
     ):
         self.api_key = api_key or os.environ.get("SEARLO_API_KEY")
         if not self.api_key:
@@ -41,10 +43,27 @@ class Searlo:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._session = session or requests.Session()
+        # Retries for a retryable failure (a 429, or a 5xx the API marks
+        # retryable), waiting the API's Retry-After (max 30 s) or a backoff.
+        self.max_retries = max(0, int(max_retries or 0))
 
     # ── Internal request helper ──────────────────────────────────
 
     def _request(
+        self, method: str, path: str, timeout: Optional[float] = None, **kwargs
+    ) -> Dict[str, Any]:
+        attempt = 0
+        while True:
+            try:
+                return self._request_once(method, path, timeout=timeout, **kwargs)
+            except SearloAPIError as err:
+                if not err.retryable or attempt >= self.max_retries:
+                    raise
+                wait = err.retry_after if err.retry_after is not None else 0.5 * (2 ** attempt)
+                time.sleep(min(30.0, max(0.0, float(wait))))
+                attempt += 1
+
+    def _request_once(
         self, method: str, path: str, timeout: Optional[float] = None, **kwargs
     ) -> Dict[str, Any]:
         url = f"{self.base_url}{path}"
@@ -64,31 +83,41 @@ class Searlo:
         except requests.RequestException as exc:
             raise SearloError(f"Network error calling Searlo API: {exc}") from exc
 
-        if resp.status_code == 401:
-            raise SearloAuthError(
-                "Invalid or missing API key.", status_code=401
-            )
-        if resp.status_code == 402:
-            body = self._safe_json(resp)
-            raise SearloInsufficientCreditsError(
-                body.get("message", "Insufficient credits."), status_code=402
-            )
-        if resp.status_code == 429:
-            raise SearloRateLimitError(
-                "Rate limit exceeded. Slow down or upgrade your plan.",
-                status_code=429,
-                retryable=True,
-            )
-        if resp.status_code >= 400:
-            body = self._safe_json(resp)
-            raise SearloAPIError(
-                body.get("message", f"Searlo API error ({resp.status_code})"),
-                status_code=resp.status_code,
-                retryable=bool(body.get("retryable")),
-                error_code=body.get("errorCode"),
-            )
+        if resp.status_code < 400:
+            return self._safe_json(resp)
 
-        return self._safe_json(resp)
+        # Everything the API said: code (a name, or 4201-4208 on rate limits)
+        # with codeName beside a number, errorCode, the request id (body or
+        # X-Request-ID header) and Retry-After.
+        body = self._safe_json(resp)
+        if not isinstance(body, dict):
+            body = {}
+        retry_raw = resp.headers.get("Retry-After") if resp.headers is not None else None
+        if retry_raw is None:
+            retry_raw = body.get("retryAfterSec", body.get("retryAfter"))
+        try:
+            retry_after = float(retry_raw) if retry_raw is not None else None
+        except (TypeError, ValueError):
+            retry_after = None
+        retryable = body.get("retryable")
+        fields = dict(
+            status_code=resp.status_code,
+            retryable=bool(retryable) if isinstance(retryable, bool) else resp.status_code == 429,
+            error_code=body.get("errorCode"),
+            code=body.get("code", body.get("errorCode")),
+            code_name=body.get("codeName"),
+            request_id=body.get("requestId") or (resp.headers.get("X-Request-ID") if resp.headers is not None else None),
+            retry_after=retry_after,
+            body=body,
+        )
+        message = body.get("message") or f"Searlo API error ({resp.status_code})"
+        if resp.status_code == 401:
+            raise SearloAuthError(message, **fields)
+        if resp.status_code == 402:
+            raise SearloInsufficientCreditsError(message, **fields)
+        if resp.status_code == 429:
+            raise SearloRateLimitError(message, **fields)
+        raise SearloAPIError(message, **fields)
 
     @staticmethod
     def _safe_json(resp: requests.Response) -> Dict[str, Any]:
@@ -129,9 +158,18 @@ class Searlo:
         gl: Optional[str] = None,
         hl: Optional[str] = None,
         engine: Optional[str] = None,
-        format: str = "enhanced",
+        format: Optional[str] = None,
+        date_restrict: Optional[str] = None,
+        lr: Optional[str] = None,
+        cache: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Web search — organic results, knowledge panels, featured snippets."""
+        """Web search — organic results, knowledge panels, featured snippets.
+
+        ``date_restrict`` limits results to the last n days/weeks/months/years
+        ("d7", "w2", "m6", "y1"); ``cache=False`` searches now (same credits).
+        ``format`` is ignored (answers are always JSON) and kept only so
+        existing calls keep working.
+        """
         return self._request(
             "GET",
             "/search/web",
@@ -144,7 +182,9 @@ class Searlo:
                     "gl": gl,
                     "hl": hl,
                     "engine": engine,
-                    "format": format,
+                    "dateRestrict": date_restrict,
+                    "lr": lr,
+                    "cache": None if cache is None else ("true" if cache else "false"),
                 }
             ),
         )
@@ -266,9 +306,6 @@ class Searlo:
             params={"q": query, "limit": limit, "hl": hl},
         )
 
-    def trending(self, region: str = "US") -> Dict[str, Any]:
-        """Currently trending searches for a region. Does not consume credits."""
-        return self._request("GET", "/search/trending", params={"region": region})
 
     def batch(self, queries: List[str]) -> Dict[str, Any]:
         """Run up to 10 plain-text queries in a single request. 1 credit per query."""

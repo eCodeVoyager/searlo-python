@@ -44,7 +44,6 @@ for item in results["organic"]:
 | `site_search(query, site, **opts)` | `/search/site` | `site:` operator |
 | `advanced(query, **opts)` | `/search/advanced` | File type, exact/exclude terms |
 | `suggestions(query, **opts)` | `/search/suggestions` | Autocomplete |
-| `trending(region)` | `/search/trending` | Free, no credits charged |
 | `batch(queries)` | `/search/batch` | Up to 10 queries per call |
 | `shopping(query, **opts)` | `/search/shopping` | Products, prices, merchants |
 | `serp(query, **opts)` | `/search/serp` | Full results page: AI overview, ads, related questions, knowledge panel |
@@ -152,8 +151,19 @@ itself only needs `langchain-core`.
 
 All errors subclass `searlo.SearloError`. Specific subclasses:
 `SearloAuthError` (bad key), `SearloInsufficientCreditsError` (402),
-`SearloRateLimitError` (429), `SearloAPIError` (everything else, has
-`.status_code` / `.retryable` / `.error_code`).
+`SearloRateLimitError` (429), `SearloAPIError` (everything else). Every API
+error carries what the API said: `.status_code`, `.code` (a name, or
+4201-4208 on rate limits), `.code_name` (the name of a numeric code),
+`.error_code`, `.request_id` (quote it to support, or paste it into the
+dashboard's Activity search), `.retryable`, `.retry_after` (seconds) and
+`.body`.
+
+Pass `max_retries` to retry retryable failures automatically (it waits the
+API's `Retry-After`, at most 30 s; default 0):
+
+```python
+client = Searlo(max_retries=3)
+```
 
 ## Requirements
 
